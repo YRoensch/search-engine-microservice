@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PROJECT_DIR="search-engine-microservice"
-GITHUB_USER="YOUR_GITHUB_USERNAME"
+GITHUB_USER="YRoensch"
 REPO_NAME="search-engine-microservice"
 REMOTE_URL="https://github.com/${GITHUB_USER}/${REPO_NAME}.git"
 # Or SSH: REMOTE_URL="git@github.com:${GITHUB_USER}/${REPO_NAME}.git"
