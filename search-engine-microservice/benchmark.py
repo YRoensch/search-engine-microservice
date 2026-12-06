@@ -6,10 +6,13 @@ from datetime import datetime, timezone
 import importlib.util
 from pathlib import Path
 import statistics
+import sys
 import time
 from typing import Any
 
 from tests.catalog_factory import build_catalog
+
+PROJECT_DIR = Path(__file__).resolve().parent
 
 WORKLOAD = [
     ("keyboard", "peripherals", 150.0, 20),
@@ -37,6 +40,16 @@ class BenchResult:
         )
 
 
+def _resolve_project_path(raw_path: Path) -> Path:
+    """Resolve relative paths against PROJECT_DIR when not found in cwd."""
+    if raw_path.is_absolute():
+        return raw_path
+    if raw_path.exists():
+        return raw_path.resolve()
+    anchored = PROJECT_DIR / raw_path
+    return anchored.resolve() if anchored.exists() or not raw_path.parent.exists() else raw_path.resolve()
+
+
 def percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
@@ -56,7 +69,7 @@ def load_engine_from_spec(spec: str, catalog: list[Any]) -> tuple[str, Any]:
     else:
         file_part, class_name = spec, ""
 
-    script_path = Path(file_part)
+    script_path = _resolve_project_path(Path(file_part))
     if not script_path.exists():
         raise FileNotFoundError(f"Script not found: {script_path}")
 
@@ -66,6 +79,7 @@ def load_engine_from_spec(spec: str, catalog: list[Any]) -> tuple[str, Any]:
         raise ImportError(f"Could not load module from {script_path}")
 
     module = importlib.util.module_from_spec(module_spec)
+    sys.modules[module_name] = module
     module_spec.loader.exec_module(module)
 
     if class_name:
@@ -138,7 +152,7 @@ def append_decision_summary(
     results: list[BenchResult],
 ) -> None:
     if not decision_path.exists():
-        decision_path.write_text("# Catalog Search Decision Log\n", encoding="utf-8")
+        decision_path.write_text("# Catalog Search Service\n", encoding="utf-8")
 
     existing = decision_path.read_text(encoding="utf-8")
     prefix = ""
@@ -179,9 +193,20 @@ def main() -> None:
     parser.add_argument("--catalog-size", type=int, default=5000)
     parser.add_argument("--iterations", type=int, default=500)
     parser.add_argument("--budget-ms", type=float, default=25.0)
-    parser.add_argument("--log-file", type=Path, default=Path("logs/benchmark_run.log"))
-    parser.add_argument("--decision-file", type=Path, default=Path("DECISION.md"))
+    parser.add_argument(
+        "--log-file",
+        type=Path,
+        default=PROJECT_DIR / "logs" / "benchmark_run.log",
+    )
+    parser.add_argument(
+        "--decision-file",
+        type=Path,
+        default=PROJECT_DIR / "DECISION.md",
+    )
     args = parser.parse_args()
+
+    log_file = _resolve_project_path(args.log_file)
+    decision_file = _resolve_project_path(args.decision_file)
 
     catalog = build_catalog(args.catalog_size)
     loaded_engines = [load_engine_from_spec(spec, catalog) for spec in args.scripts]
@@ -202,12 +227,12 @@ def main() -> None:
     output = "\n".join(lines)
     print(output)
 
-    args.log_file.parent.mkdir(parents=True, exist_ok=True)
-    with args.log_file.open("a", encoding="utf-8") as fh:
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with log_file.open("a", encoding="utf-8") as fh:
         fh.write(output + "\n\n")
 
     append_decision_summary(
-        decision_path=args.decision_file,
+        decision_path=decision_file,
         timestamp=timestamp,
         catalog_size=args.catalog_size,
         iterations=args.iterations,
