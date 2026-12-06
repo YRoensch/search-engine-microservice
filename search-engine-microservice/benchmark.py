@@ -3,13 +3,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import importlib.util
 from pathlib import Path
 import statistics
 import time
 from typing import Any
 
-from candidate_a_precomputed_keys import PrecomputedTopKEngine
-from candidate_b_inverted_index import InvertedIndexEngine
 from tests.catalog_factory import build_catalog
 
 WORKLOAD = [
@@ -33,7 +32,7 @@ class BenchResult:
     def format_line(self, budget_ms: float) -> str:
         status = "PASS" if self.passed else "FAIL"
         return (
-            f"{self.name:26s} | mean={self.mean_ms:6.3f}ms | p50={self.p50_ms:6.3f}ms | "
+            f"{self.name:30s} | mean={self.mean_ms:6.3f}ms | p50={self.p50_ms:6.3f}ms | "
             f"p95={self.p95_ms:6.3f}ms | p99={self.p99_ms:6.3f}ms | budget<{budget_ms}ms -> {status}"
         )
 
@@ -48,6 +47,43 @@ def percentile(values: list[float], pct: float) -> float:
 
 def _product_tuple(p: Any) -> tuple[str, str, str, float, float]:
     return (p.id, p.name, p.category, p.price, p.rating)
+
+
+def load_engine_from_spec(spec: str, catalog: list[Any]) -> tuple[str, Any]:
+    """Load an engine instance from a script path (optional 'path/to/file.py:ClassName')."""
+    if ":" in spec:
+        file_part, class_name = spec.split(":", 1)
+    else:
+        file_part, class_name = spec, ""
+
+    script_path = Path(file_part)
+    if not script_path.exists():
+        raise FileNotFoundError(f"Script not found: {script_path}")
+
+    module_name = f"bench_mod_{script_path.stem}_{abs(hash(str(script_path.resolve())))}"
+    module_spec = importlib.util.spec_from_file_location(module_name, script_path)
+    if module_spec is None or module_spec.loader is None:
+        raise ImportError(f"Could not load module from {script_path}")
+
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+
+    if class_name:
+        cls = getattr(module, class_name)
+    else:
+        candidates = [
+            obj
+            for name, obj in vars(module).items()
+            if isinstance(obj, type)
+            and name != "SearchEngine"
+            and callable(getattr(obj, "search", None))
+        ]
+        if not candidates:
+            raise AttributeError(f"No search engine class with .search() found in {script_path}")
+        cls = candidates[0]
+
+    label = f"{script_path.stem}:{cls.__name__}"
+    return label, cls(catalog)
 
 
 def run_bench(name: str, engine: Any, iterations: int, budget_ms: float) -> BenchResult:
@@ -73,12 +109,21 @@ def run_bench(name: str, engine: Any, iterations: int, budget_ms: float) -> Benc
     )
 
 
-def verify_parity(a: Any, b: Any) -> tuple[bool, str]:
+def verify_parity(engines: list[tuple[str, Any]]) -> tuple[bool, str]:
+    if len(engines) < 2:
+        return True, "Skipped (fewer than 2 engines provided)"
+
+    base_name, base_engine = engines[0]
     for q, cat, max_p, lim in WORKLOAD:
-        res_a = [_product_tuple(p) for p in a.search(q, cat, max_p, lim)]
-        res_b = [_product_tuple(p) for p in b.search(q, cat, max_p, lim)]
-        if res_a != res_b:
-            return False, f"Mismatch on {(q, cat, max_p, lim)} (A={len(res_a)}, B={len(res_b)})"
+        base_res = [_product_tuple(p) for p in base_engine.search(q, cat, max_p, lim)]
+        for other_name, other_engine in engines[1:]:
+            other_res = [_product_tuple(p) for p in other_engine.search(q, cat, max_p, lim)]
+            if base_res != other_res:
+                return (
+                    False,
+                    f"Mismatch on {(q, cat, max_p, lim)} between {base_name} ({len(base_res)}) "
+                    f"and {other_name} ({len(other_res)})",
+                )
     return True, f"OK across {len(WORKLOAD)} workload profiles"
 
 
@@ -90,8 +135,7 @@ def append_decision_summary(
     budget_ms: float,
     parity_ok: bool,
     parity_detail: str,
-    res_a: BenchResult,
-    res_b: BenchResult,
+    results: list[BenchResult],
 ) -> None:
     if not decision_path.exists():
         decision_path.write_text("# Catalog Search Decision Log\n", encoding="utf-8")
@@ -104,14 +148,16 @@ def append_decision_summary(
         prefix = "\n"
 
     parity_label = "PASS" if parity_ok else "FAIL"
+    result_lines = "\n".join(
+        f"- **{r.name}:** p95={r.p95_ms:.3f}ms, mean={r.mean_ms:.3f}ms, "
+        f"budget={'PASS' if r.passed else 'FAIL'}"
+        for r in results
+    )
     summary_block = (
         f"{prefix}## Run {timestamp}\n"
         f"- **Config:** catalog_size={catalog_size}, iterations={iterations}, budget<{budget_ms}ms\n"
         f"- **verify_parity:** {parity_label} ({parity_detail})\n"
-        f"- **Candidate A (Top-K Heap):** p95={res_a.p95_ms:.3f}ms, mean={res_a.mean_ms:.3f}ms, "
-        f"budget={'PASS' if res_a.passed else 'FAIL'}\n"
-        f"- **Candidate B (Inverted+Sort):** p95={res_b.p95_ms:.3f}ms, mean={res_b.mean_ms:.3f}ms, "
-        f"budget={'PASS' if res_b.passed else 'FAIL'}\n"
+        f"{result_lines}\n"
     )
 
     with decision_path.open("a", encoding="utf-8") as fh:
@@ -120,6 +166,16 @@ def append_decision_summary(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--scripts",
+        nargs="+",
+        default=[
+            "service.py",
+            "candidate_a_precomputed_keys.py",
+            "candidate_b_inverted_index.py",
+        ],
+        help="One or more script paths (optional 'script.py:ClassName') to benchmark.",
+    )
     parser.add_argument("--catalog-size", type=int, default=5000)
     parser.add_argument("--iterations", type=int, default=500)
     parser.add_argument("--budget-ms", type=float, default=25.0)
@@ -128,19 +184,19 @@ def main() -> None:
     args = parser.parse_args()
 
     catalog = build_catalog(args.catalog_size)
-    engine_a = PrecomputedTopKEngine(catalog)
-    engine_b = InvertedIndexEngine(catalog)
+    loaded_engines = [load_engine_from_spec(spec, catalog) for spec in args.scripts]
 
-    parity_ok, parity_detail = verify_parity(engine_a, engine_b)
-    res_a = run_bench("Candidate A (Top-K Heap)", engine_a, args.iterations, args.budget_ms)
-    res_b = run_bench("Candidate B (Inverted+Sort)", engine_b, args.iterations, args.budget_ms)
+    parity_ok, parity_detail = verify_parity(loaded_engines)
+    results = [
+        run_bench(name, engine, args.iterations, args.budget_ms)
+        for name, engine in loaded_engines
+    ]
 
     timestamp = datetime.now(timezone.utc).isoformat()
     lines = [
         f"timestamp={timestamp} catalog_size={args.catalog_size} iterations={args.iterations} budget_ms={args.budget_ms}",
         f"parity={'OK' if parity_ok else 'FAIL'} detail=\"{parity_detail}\"",
-        res_a.format_line(args.budget_ms),
-        res_b.format_line(args.budget_ms),
+        *(r.format_line(args.budget_ms) for r in results),
     ]
 
     output = "\n".join(lines)
@@ -158,8 +214,7 @@ def main() -> None:
         budget_ms=args.budget_ms,
         parity_ok=parity_ok,
         parity_detail=parity_detail,
-        res_a=res_a,
-        res_b=res_b,
+        results=results,
     )
 
 
