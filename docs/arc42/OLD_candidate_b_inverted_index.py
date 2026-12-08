@@ -31,91 +31,53 @@ def rank_key(product: Product) -> tuple[float, float, str]:
     return (-product.rating, product.price, product.id)
 
 
-# Matches runs of lowercase letters and digits; everything else splits words.
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_TOKEN_RE = re.compile(r"[a-z0-9]+")  # Matches runs of lowercase letters and digits; everything else splits words.
 
 
-# Breaks text into a set of unique lowercase words.
-def _tokenize(text: str) -> set[str]:
-    # Lowercase it, grab every word, drop the duplicates.
-    return set(_TOKEN_RE.findall(text.lower()))
+def _tokenize(text: str) -> set[str]:  # Breaks text into a set of unique lowercase words.
+    return set(_TOKEN_RE.findall(text.lower()))  # Lowercase it, grab every word, drop the duplicates.
 
 
-# Candidate B: a search engine built on an inverted index.
-class InvertedIndexEngine(SearchEngine):
-    # Runs once at startup and builds all the indexes.
-    def __init__(self, products: list[Product]) -> None:
-        # Quick lookup from id to product (a repeated id keeps only the last one).
-        self._by_id: dict[str, Product] = {p.id: p for p in products}
-        # Word -> ids of the products whose name contains it.
-        self._token_to_ids: dict[str, set[str]] = defaultdict(set)
-        # Category -> ids of the products in it.
-        self._category_to_ids: dict[str, set[str]] = defaultdict(set)
+class InvertedIndexEngine(SearchEngine):  # Candidate B: a search engine built on an inverted index.
+    def __init__(self, products: list[Product]) -> None:  # Runs once at startup and builds all the indexes.
+        self._by_id: dict[str, Product] = {p.id: p for p in products}  # Quick lookup from id to product (a repeated id keeps only the last one).
+        self._token_to_ids: dict[str, set[str]] = defaultdict(set)  # Word -> ids of the products whose name contains it.
+        self._category_to_ids: dict[str, set[str]] = defaultdict(set)  # Category -> ids of the products in it.
 
-        # Go through every product once.
-        for p in products:
-            # File it under its category.
-            self._category_to_ids[p.category.lower()].add(p.id)
-            # Then under each word in its name.
-            for tok in _tokenize(p.name):
-                # Add its id to that word's list.
-                self._token_to_ids[tok].add(p.id)
+        for p in products:  # Go through every product once.
+            self._category_to_ids[p.category.lower()].add(p.id)  # File it under its category.
+            for tok in _tokenize(p.name):  # Then under each word in its name.
+                self._token_to_ids[tok].add(p.id)  # Add its id to that word's list.
 
-    # Runs for every search.
-    def search(
-        # The engine itself.
-        self,
-        # The text to look for.
-        query: str,
-        # Only this category, if given.
-        category: str | None = None,
-        # Only products at or under this price, if given.
-        max_price: float | None = None,
-        # How many results at most.
-        limit: int = 20,
-    # Gives back the best matches first.
-    ) -> list[Product]:
-        # Asking for no results? We're done.
-        if limit <= 0:
-            # Nothing to return.
-            return []
+    def search(  # Runs for every search.
+        self,  # The engine itself.
+        query: str,  # The text to look for.
+        category: str | None = None,  # Only this category, if given.
+        max_price: float | None = None,  # Only products at or under this price, if given.
+        limit: int = 20,  # How many results at most.
+    ) -> list[Product]:  # Gives back the best matches first.
+        if limit <= 0:  # Asking for no results? We're done.
+            return []  # Nothing to return.
 
-        # None means "no filter yet", not "nothing matched".
-        matched_ids: set[str] | None = None
+        matched_ids: set[str] | None = None  # None means "no filter yet", not "nothing matched".
 
-        # If a category was given, start from its products.
-        if category:
-            # Look it up the way it was stored; an unknown one gives nothing.
-            cat_ids = self._category_to_ids.get(category.strip().lower(), set())
-            # Copy it so we don't change the index.
-            matched_ids = set(cat_ids)
+        if category:  # If a category was given, start from its products.
+            cat_ids = self._category_to_ids.get(category.strip().lower(), set())  # Look it up the way it was stored; an unknown one gives nothing.
+            matched_ids = set(cat_ids)  # Copy it so we don't change the index.
 
-        # Split the query into words, just like the names.
-        tokens = _tokenize(query)
-        # Narrow things down one word at a time.
-        for tok in tokens:
-            # Products that have this word.
-            tok_ids = self._token_to_ids.get(tok, set())
-            # Start with those, or keep only products that have every word so far.
-            matched_ids = set(tok_ids) if matched_ids is None else (matched_ids & tok_ids)
+        tokens = _tokenize(query)  # Split the query into words, just like the names.
+        for tok in tokens:  # Narrow things down one word at a time.
+            tok_ids = self._token_to_ids.get(tok, set())  # Products that have this word.
+            matched_ids = set(tok_ids) if matched_ids is None else (matched_ids & tok_ids)  # Start with those, or keep only products that have every word so far.
 
-        # No category and no words? Then nothing was filtered.
-        if matched_ids is None:
-            # So look at the whole catalog.
-            pool = self._by_id.values()
-        # Otherwise...
-        else:
-            # ...only look at the products that survived.
-            pool = (self._by_id[pid] for pid in matched_ids)
+        if matched_ids is None:  # No category and no words? Then nothing was filtered.
+            pool = self._by_id.values()  # So look at the whole catalog.
+        else:  # Otherwise...
+            pool = (self._by_id[pid] for pid in matched_ids)  # ...only look at the products that survived.
 
-        # Drop anything over the price limit.
-        filtered = [
-            # Go through what's left...
-            p for p in pool
-            # ...and keep it if there's no limit or it's within it.
-            if (max_price is None or p.price <= max_price)
-        # Done filtering.
-        ]
+        filtered = [  # Drop anything over the price limit.
+            p for p in pool  # Go through what's left...
+            if (max_price is None or p.price <= max_price)  # ...and keep it if there's no limit or it's within it.
+        ]  # Done filtering.
 
-        # Return the best few by rating, then price, then id, without a full sort.
-        return heapq.nsmallest(limit, filtered, key=rank_key)
+        return heapq.nsmallest(limit, filtered, key=rank_key)  # Return the best few by rating, then price, then id, without a full sort.
