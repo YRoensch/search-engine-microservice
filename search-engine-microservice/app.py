@@ -10,10 +10,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from enum import Enum
-import importlib.util
 import os
-from pathlib import Path
-import sys
 from typing import Annotated
 
 from fastapi import FastAPI, Query, Request
@@ -23,27 +20,10 @@ from candidate_a_precomputed_keys import PrecomputedTopKEngine
 from service import CatalogSearchService, DefaultSearchEngine, Product
 from tests.catalog_factory import build_catalog
 
-# Candidate B lives in the docs folder, not next to the other engines, so load it by path.
-CANDIDATE_B_PATH = Path(__file__).resolve().parent.parent / "docs" / "arc42" / "OLD_candidate_b_inverted_index.py"
-
-
-def _load_candidate_b():
-    spec = importlib.util.spec_from_file_location("candidate_b_inverted_index", CANDIDATE_B_PATH)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not load candidate B from {CANDIDATE_B_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module  # dataclasses need the module registered before it runs
-    spec.loader.exec_module(module)
-    return module.InvertedIndexEngine
-
-
-InvertedIndexEngine = _load_candidate_b()
-
 
 class EngineName(str, Enum):
     default = "default"  # service.py: DefaultSearchEngine (full sort)
     a = "a"  # candidate A: PrecomputedTopKEngine
-    b = "b"  # candidate B: InvertedIndexEngine
 
 
 class ProductOut(BaseModel):
@@ -64,7 +44,6 @@ def build_services(products: list[Product]) -> dict[EngineName, CatalogSearchSer
     return {
         EngineName.default: CatalogSearchService(DefaultSearchEngine(products)),
         EngineName.a: CatalogSearchService(PrecomputedTopKEngine(products)),
-        EngineName.b: CatalogSearchService(InvertedIndexEngine(products)),
     }
 
 

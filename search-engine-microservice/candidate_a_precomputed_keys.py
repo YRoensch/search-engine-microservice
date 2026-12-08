@@ -23,14 +23,13 @@ class SearchEngine(Protocol):
         ...
 
 
+def rank_key(product: Product) -> tuple[float, float, str]:
+    return (-product.rating, product.price, product.id)
+    
 def normalize_query_and_category(query: str, category: str | None) -> tuple[str, str | None]:
     q = query.strip().lower()
     cat = category.strip().lower() if category else None
     return q, cat
-
-
-def rank_key(product: Product) -> tuple[float, float, str]:
-    return (-product.rating, product.price, product.id)
 
 
 @dataclass(frozen=True)

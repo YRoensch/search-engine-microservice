@@ -186,7 +186,7 @@ def main() -> None:
         default=[
             "service.py",
             "candidate_a_precomputed_keys.py",
-            "../docs/arc42/OLD_candidate_b_inverted_index.py",
+            "candidate_b_inverted_index.py",
         ],
         help="One or more script paths (optional 'script.py:ClassName') to benchmark.",
     )

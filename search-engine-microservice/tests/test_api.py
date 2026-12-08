@@ -21,7 +21,7 @@ def test_health() -> None:
         assert body == {"status": "ok", "catalog_size": 500}
 
 
-def test_all_engines_agree_on_whole_word_queries() -> None:
+def test_engines_agree() -> None:
     with TestClient(app) as client:
         for params in (
             {"q": "monitor"},
@@ -31,7 +31,6 @@ def test_all_engines_agree_on_whole_word_queries() -> None:
         ):
             expected = _ids(client, engine="default", **params)
             assert _ids(client, engine="a", **params) == expected
-            assert _ids(client, engine="b", **params) == expected
 
 
 def test_results_are_ranked_and_limited() -> None:
@@ -49,6 +48,6 @@ def test_limit_zero_returns_nothing() -> None:
 
 def test_bad_input_is_rejected() -> None:
     with TestClient(app) as client:
-        assert client.get("/search", params={"engine": "c"}).status_code == 422
+        assert client.get("/search", params={"engine": "b"}).status_code == 422
         assert client.get("/search", params={"limit": -1}).status_code == 422
         assert client.get("/search", params={"max_price": "cheap"}).status_code == 422
